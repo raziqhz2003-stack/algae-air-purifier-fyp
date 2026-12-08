@@ -1,90 +1,80 @@
 import streamlit as st
 import pandas as pd
 import requests
-from datetime import datetime
 
-st.set_page_config(page_title="Settings & Logs", page_icon="⚙️", layout="wide")
+TELEGRAM_BOT_TOKEN = "9266746305:AAGi4vJ6tcB6I8hZ-RtZeuPivmFgb5t4TfM"
+TELEGRAM_CHAT_ID = "830907083"
 
-if "ready" not in st.session_state:
-    st.warning("Please open the main page (app) first.")
-    st.stop()
+st.set_page_config(page_title="Settings & Alert Logs", layout="wide")
 
-st.title("⚙️ Page 3: Settings, Controls & Data Logs")
+st.title("Telegram Alert Settings, Maintenance Cycle & System Logs")
+st.write("Configure Telegram notifications, algae maintenance intervals, and export system logs.")
 
-# 1. OPERATION MODE & DEVICE CONTROLS
-st.subheader("1️⃣ Operation Mode & Device Controls")
+# Initialize session state variables if opened directly
+if "alert_logs" not in st.session_state:
+    st.session_state.alert_logs = []
+if "maint_cycle_days" not in st.session_state:
+    st.session_state.maint_cycle_days = 14
+if "enable_red_alert" not in st.session_state:
+    st.session_state.enable_red_alert = True
+if "enable_maint_alert" not in st.session_state:
+    st.session_state.enable_maint_alert = True
 
-st.session_state.mode = st.radio(
-    "Select Control Mode:",
-    ["Auto", "Manual"],
-    index=0 if st.session_state.mode == "Auto" else 1,
-    horizontal=True
-)
+# 1. Telegram & Maintenance Settings
+st.subheader("1. Notification & Algae Maintenance Configuration")
 
-st.session_state.gas_limit = st.slider(
-    "MQ-135 Gas Threshold to Trigger Exhaust Fan (ppm):",
-    min_value=750, max_value=1500, value=st.session_state.gas_limit, step=50
-)
+cycle_input = st.slider("Algae Water / Nutrient Maintenance Cycle (Days):", 7, 30, st.session_state.maint_cycle_days)
+red_toggle = st.checkbox("Enable Automatic Telegram Alert for RED Air Quality (>950 ppm)", value=st.session_state.enable_red_alert)
+maint_toggle = st.checkbox("Enable Automatic Telegram Reminder for Algae Maintenance Due", value=st.session_state.enable_maint_alert)
 
-if st.session_state.mode == "Manual":
-    st.session_state.exhaust_fan = st.toggle("🌀 Exhaust Fan Switch (ON / OFF)", value=st.session_state.exhaust_fan)
-    st.session_state.algae_led = st.select_slider("💡 Algae LED Intensity (%)", options=[0, 40, 75, 100], value=st.session_state.algae_led)
-else:
-    st.info("ℹ️ In Auto mode, the system automatically controls the Exhaust Fan and Algae LED based on sensor readings.")
+col1, col2 = st.columns(2)
 
-with st.expander("🔗 Firebase Connection Settings (For ESP32)"):
-    st.session_state.firebase_url = st.text_input("Firebase Realtime Database URL (.json):", value=st.session_state.firebase_url)
+with col1:
+    if st.button("Save All Settings"):
+        st.session_state.maint_cycle_days = cycle_input
+        st.session_state.enable_red_alert = red_toggle
+        st.session_state.enable_maint_alert = maint_toggle
+        st.success("Settings saved successfully!")
 
-st.divider()
-
-# 2. TELEGRAM NOTIFICATION SETTINGS
-st.subheader("2️⃣ Telegram Alert Notifications")
-
-st.session_state.telegram_on = st.toggle("📲 Enable Automatic Telegram Alerts (Yellow & Red)", value=st.session_state.telegram_on)
-st.caption("🔒 Telegram Bot Token and Chat ID are pre-configured in `app.py`.")
-
-if st.button("📨 Send Test Telegram Message"):
-    token = st.session_state.get("bot_token", "").strip()
-    chat_id = st.session_state.get("chat_id", "").strip()
-    
-    if token == "" or chat_id == "" or "PASTE_YOUR" in token:
-        st.error("⚠️ Please set your TELEGRAM_TOKEN and TELEGRAM_CHAT_ID inside app.py first.")
-    else:
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
-        msg = "✅ Connection Successful! Your Bedroom Algae Air Purifier Dashboard is linked to Telegram."
+with col2:
+    if st.button("Send Test Telegram Alert"):
+        url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+        payload = {
+            "chat_id": TELEGRAM_CHAT_ID,
+            "text": "TEST ALERT: Algae Air Purifier & Health Tracker Telegram alert is active!",
+            "disable_notification": False
+        }
         try:
-            res = requests.post(url, json={"chat_id": chat_id, "text": msg, "disable_notification": False}, timeout=10)
-            if res.status_code == 200:
-                st.success("✅ Test message sent! Check your Telegram app.")
+            response = requests.post(url, data=payload, timeout=5)
+            if response.status_code == 200:
+                st.success("Test message sent to Telegram!")
             else:
-                st.error(f"Failed ({res.status_code}): {res.text}")
-        except Exception as e:
-            st.error(f"Connection Error: {e}")
+                st.error("Failed to send message. Semak TELEGRAM_BOT_TOKEN dan TELEGRAM_CHAT_ID dalam code.")
+        except Exception as err:
+            st.error(f"Connection error: {err}")
 
 st.divider()
 
-# 3. DATA LOG TABLE & REPORT DOWNLOAD
-st.subheader("3️⃣ Sensor Data Logs & Report Download")
+# 2. Alert & Maintenance Logs History + CSV Download
+st.subheader("2. System Alert & Maintenance Logs")
 
-if len(st.session_state.logs) > 0:
-    log_df = pd.DataFrame(st.session_state.logs)
-    st.dataframe(log_df, use_container_width=True)
-    
-    csv_file = log_df.to_csv(index=False).encode("utf-8")
-    
-    btn_col1, btn_col2 = st.columns(2)
-    with btn_col1:
-        st.download_button(
-            label="📥 Download Full Report (.CSV)",
-            data=csv_file,
-            file_name=f"bedroom_iaq_report_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
-            mime="text/csv",
-            use_container_width=True
-        )
-    with btn_col2:
-        if st.button("🗑️ Clear All Logs", use_container_width=True):
-            st.session_state.logs = []
-            st.rerun()
+if len(st.session_state.alert_logs) == 0:
+    st.info("No alerts or maintenance events recorded yet.")
 else:
-    st.info("No logs recorded yet. Open Page 1 (Live Monitor) to start recording data.")
+    logs_df = pd.DataFrame({"Log Entry": list(reversed(st.session_state.alert_logs))})
+    st.dataframe(logs_df, use_container_width=True)
 
+    csv_bytes = logs_df.to_csv(index=False).encode("utf-8")
+
+    b_col1, b_col2 = st.columns(2)
+    with b_col1:
+        st.download_button(
+            label="Download Logs as CSV",
+            data=csv_bytes,
+            file_name="algae_system_alert_logs.csv",
+            mime="text/csv"
+        )
+    with b_col2:
+        if st.button("Clear All Logs"):
+            st.session_state.alert_logs = []
+            st.rerun()
