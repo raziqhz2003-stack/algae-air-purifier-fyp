@@ -1,215 +1,239 @@
 import streamlit as st
 import pandas as pd
-import numpy as np
 import requests
-import threading
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
-# ==========================================
-# PASTE YOUR TELEGRAM BOT TOKEN & CHAT ID HERE
-# ==========================================
-TELEGRAM_TOKEN = "9266746305:AAGi4vJ6tcB6I8hZ-RtZeuPivmFgb5t4TfM"
+TELEGRAM_BOT_TOKEN = "9266746305:AAGi4vJ6tcB6I8hZ-RtZeuPivmFgb5t4TfM"
 TELEGRAM_CHAT_ID = "830907083"
-# ==========================================
 
-# 1. PAGE SETUP
-st.set_page_config(
-    page_title="Algae Air Purifier | Realtime Monitor",
-    page_icon="🌿",
-    layout="wide"
+YELLOW_ACTION = (
+    "Action: Open a window or turn on ventilation. "
+    "Check the algae unit airflow and recheck in 30 minutes."
+)
+RED_ACTION = (
+    "Action NOW: Open all windows and leave the room if possible. "
+    "Set the purifier to max. Do not stay in the room until readings drop below 750 ppm."
 )
 
-# 2. INITIALIZE SESSION STATE
-if "ready" not in st.session_state:
-    st.session_state.ready = True
-    st.session_state.use_firebase = False
-    st.session_state.firebase_url = "https://firebasedatabase.app"
-    st.session_state.mode = "Auto"
-    st.session_state.exhaust_fan = False
-    st.session_state.algae_led = 40
-    st.session_state.gas_limit = 1000
-    st.session_state.telegram_on = True
-    st.session_state.bot_token = TELEGRAM_TOKEN.strip()
-    st.session_state.chat_id = TELEGRAM_CHAT_ID.strip()
-    st.session_state.gas_now = 650.0
-    st.session_state.temp_now = 25.0
-    st.session_state.hum_now = 58.0
-    st.session_state.logs = []
-    st.session_state.last_state = None
+st.set_page_config(page_title="Algae Air Purifier Dashboard", layout="wide")
 
-# 3. HELPER FUNCTIONS
-def _post_telegram(url, payload):
+
+@st.cache_resource
+def get_alert_memory():
+    # Shared across refreshes and page switches so the same alert is not resent
+    return {"status": "GREEN - SAFE", "maint_due": False}
+
+
+def send_telegram(text):
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {"chat_id": TELEGRAM_CHAT_ID, "text": text, "disable_notification": False}
     try:
-        res = requests.post(url, json=payload, timeout=10)
-        if res.status_code != 200:
-            print(f"Telegram gagal ({res.status_code}): {res.text}")
-    except Exception as e:
-        print(f"Telegram error: {e}")
+        res = requests.post(url, data=payload, timeout=5)
+        if res.status_code == 200:
+            st.toast("Telegram alert sent!", icon="📲")
+        else:
+            st.error("Telegram API error: Semak TELEGRAM_BOT_TOKEN dan TELEGRAM_CHAT_ID dalam code.")
+    except Exception as err:
+        st.error(f"Telegram connection error: {err}")
 
-def send_telegram(message):
-    token = st.session_state.bot_token
-    chat_id = st.session_state.chat_id
-    if st.session_state.telegram_on and token != "" and chat_id != "" and "PASTE_YOUR" not in token:
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
-        payload = {"chat_id": chat_id, "text": message, "disable_notification": False}
-        threading.Thread(target=_post_telegram, args=(url, payload), daemon=True).start()
 
-def build_60m_window(gas_val, temp_val, hum_val, led_val):
-    start_gas = 450.0 if gas_val > 500 else gas_val
-    gas_series = np.linspace(start_gas, gas_val, 60)
-    return [
-        {
-            "mq135_gas_ppm": float(g),
-            "temp_c": float(temp_val),
-            "humidity": float(hum_val),
-            "algae_led_pct": int(led_val)
-        }
-        for g in gas_series
-    ]
+# Initialize session state variables
+if "alert_logs" not in st.session_state:
+    st.session_state.alert_logs = []
+if "maintenance_start_day" not in st.session_state:
+    st.session_state.maintenance_start_day = 1
+if "maint_cycle_days" not in st.session_state:
+    st.session_state.maint_cycle_days = 14
+if "enable_red_alert" not in st.session_state:
+    st.session_state.enable_red_alert = True
+if "enable_maint_alert" not in st.session_state:
+    st.session_state.enable_maint_alert = True
 
-# 4. SIDEBAR MENU
-with st.sidebar:
-    st.title("🌿 Algae Air Purifier")
-    st.write("FYP Project: Small Bedroom IAQ")
-    st.divider()
+# Load preprocessed 24h dataset
+data = pd.read_csv("preprocessed_algae_24h.csv")
+data["timestamp"] = pd.to_datetime(data["timestamp"])
 
-    st.session_state.use_firebase = st.toggle("🌐 Sync Live from Firebase (ESP32)", value=st.session_state.use_firebase)
-    if st.session_state.use_firebase:
-        if st.button("🔄 Refresh Live Data"):
-            st.rerun()
+st.title("Automated Monitoring & Prediction of Air Quality in an Algae-Based System")
+st.write("Indoor Bedroom Air Quality Monitoring & Microalgae Health Dashboard")
 
-# ================= PAGE 1: REALTIME MONITOR =================
-st.title("📡 Page 1: Bedroom Realtime Monitor")
+# Get real-time current clock (Malaysia Time)
+now_my = datetime.now(ZoneInfo("Asia/Kuala_Lumpur")).replace(tzinfo=None)
+current_time_str = now_my.strftime("%Y-%m-%d %H:%M:%S")
+st.session_state.live_time = now_my
 
-# 5. EDITABLE LIVE SENSOR PANEL (OR FIREBASE FETCH)
-if st.session_state.use_firebase:
-    try:
-        res = requests.get(st.session_state.firebase_url, timeout=5).json()
-        st.session_state.gas_now = float(res.get("mq135_gas_ppm", st.session_state.gas_now))
-        st.session_state.temp_now = float(res.get("temp_c", st.session_state.temp_now))
-        st.session_state.hum_now = float(res.get("humidity", st.session_state.hum_now))
-        st.caption("🟢 Connected to Firebase Realtime Database (ESP32)")
-    except:
-        st.error("⚠️ Failed to fetch from Firebase. Switch off Firebase Sync to edit values manually.")
+# Sidebar background history selector
+# Position is saved in history_idx so it survives page switches
+st.sidebar.header("Background History Reference")
+row_index = st.sidebar.slider(
+    "Select Past 24h History Window (Index)",
+    24,
+    len(data) - 1,
+    st.session_state.get("history_idx", len(data) - 1),
+    key="history_slider",
+)
+st.session_state.history_idx = row_index
+st.session_state.current_index = row_index
+
+current_row = data.loc[row_index]
+default_gas = float(current_row["mq135_gas_ppm"])
+default_temp = float(current_row["temp_c"])
+default_hum = float(current_row["humidity"])
+
+# Reset to dataset values only when the history row changes
+if st.session_state.get("input_row") != row_index:
+    st.session_state.input_row = row_index
+    st.session_state.edited_gas = default_gas
+    st.session_state.edited_temp = default_temp
+    st.session_state.edited_hum = default_hum
+
+st.subheader(f"Current Reading Time: {current_time_str}")
+
+# --- EDITABLE VALUES SECTION (CO2, TEMPERATURE, HUMIDITY) ---
+# Widgets read from edited_* so values stay when switching pages
+edit_col1, edit_col2, edit_col3 = st.columns(3)
+
+with edit_col1:
+    gas_now = st.number_input(
+        "CO2 / VOC Gas (ppm)", min_value=350.0, max_value=1500.0,
+        value=st.session_state.edited_gas, step=5.0, key="gas_input"
+    )
+with edit_col2:
+    temp_now = st.number_input(
+        "Room Temperature (°C)", min_value=15.0, max_value=45.0,
+        value=st.session_state.edited_temp, step=0.1, key="temp_input"
+    )
+with edit_col3:
+    hum_now = st.number_input(
+        "Room Humidity (%)", min_value=20.0, max_value=100.0,
+        value=st.session_state.edited_hum, step=0.5, key="hum_input"
+    )
+
+# Save edited values so they persist and Page 2 can use them
+st.session_state.edited_gas = gas_now
+st.session_state.edited_temp = temp_now
+st.session_state.edited_hum = hum_now
+
+# Determine Air Quality Status (Green, Yellow, Red)
+if gas_now < 750:
+    status_label = "GREEN - SAFE"
+    status_color = "normal"
+elif gas_now <= 950:
+    status_label = "YELLOW - MODERATE"
+    status_color = "off"
 else:
-    # Seed widget sekali sahaja
-    for widget_key, src_key in [("gas_input", "gas_now"), ("temp_input", "temp_now"), ("hum_input", "hum_now")]:
-        if widget_key not in st.session_state:
-            st.session_state[widget_key] = float(st.session_state[src_key])
+    status_label = "RED - DANGER"
+    status_color = "inverse"
 
-    with st.expander("✏️ Edit Live Sensor Values (Realtime Test / Demo)", expanded=True):
-        edit_c1, edit_c2, edit_c3 = st.columns(3)
-        with edit_c1:
-            st.number_input(
-                "Edit MQ-135 Gas (ppm):", min_value=400.0, max_value=2000.0,
-                step=25.0, key="gas_input"
-            )
-        with edit_c2:
-            st.number_input(
-                "Edit Temperature (°C):", min_value=15.0, max_value=40.0,
-                step=0.5, key="temp_input"
-            )
-        with edit_c3:
-            st.number_input(
-                "Edit Humidity (%):", min_value=20.0, max_value=95.0,
-                step=1.0, key="hum_input"
-            )
-
-    st.session_state.gas_now = st.session_state.gas_input
-    st.session_state.temp_now = st.session_state.temp_input
-    st.session_state.hum_now = st.session_state.hum_input
-
-gas_now = st.session_state.gas_now
-temp_now = st.session_state.temp_now
-hum_now = st.session_state.hum_now
-time_now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-# 6. DETERMINE AIR QUALITY ZONE (GREEN / YELLOW / RED)
-if gas_now >= st.session_state.gas_limit:
-    current_level = "RED"
-elif gas_now >= 750:
-    current_level = "YELLOW"
+if status_label == "GREEN - SAFE":
+    st.success(f"Air Quality Status: {status_label} (Fresh indoor air)")
+elif status_label == "YELLOW - MODERATE":
+    st.warning(f"Air Quality Status: {status_label} (Moderate CO2/VOC level)")
 else:
-    current_level = "GREEN"
+    st.error(f"Air Quality Status: {status_label} (High CO2/VOC detected!)")
 
-# Auto Mode Hardware Control
-if st.session_state.mode == "Auto":
-    if current_level == "RED":
-        st.session_state.exhaust_fan = True
-        st.session_state.algae_led = 100
-    elif current_level == "YELLOW":
-        st.session_state.exhaust_fan = False
-        st.session_state.algae_led = 75
-    else:
-        st.session_state.exhaust_fan = False
-        st.session_state.algae_led = 40
-
-# Send control status back to Firebase if synced
-if st.session_state.use_firebase:
-    try:
-        requests.patch(st.session_state.firebase_url, json={
-            "exhaust_fan": st.session_state.exhaust_fan,
-            "algae_led_pct": st.session_state.algae_led
-        }, timeout=3)
-    except:
-        pass
-
-# 7. UPDATE HISTORY, LOG & TELEGRAM (NOTIFY ON EVERY NEW YELLOW/RED READING)
-current_state = (gas_now, temp_now, hum_now, st.session_state.algae_led)
-if st.session_state.last_state != current_state:
-    st.session_state.history_list = build_60m_window(gas_now, temp_now, hum_now, st.session_state.algae_led)
-    st.session_state.last_state = current_state
-
-    new_record = {
-        "Timestamp": time_now,
-        "Status": current_level,
-        "MQ-135 Gas (ppm)": round(gas_now, 1),
-        "Temperature (°C)": round(temp_now, 1),
-        "Humidity (%)": round(hum_now, 1),
-        "Exhaust Fan": "ON" if st.session_state.exhaust_fan else "OFF",
-        "Algae LED (%)": st.session_state.algae_led
-    }
-    st.session_state.logs.append(new_record)
-
-    fan_text = "ON" if st.session_state.exhaust_fan else "OFF"
-    if current_level == "YELLOW":
-        send_telegram(
-            f"⚠️ YELLOW ALERT: MODERATE AIR QUALITY\n"
-            f"MQ-135 Gas: {gas_now:.1f} ppm (750 - {st.session_state.gas_limit - 1} ppm)\n"
-            f"Room Temp: {temp_now}°C | Humidity: {hum_now}%\n"
-            f"Exhaust Fan: {fan_text} | Algae LED: {st.session_state.algae_led}%"
-        )
-    elif current_level == "RED":
-        send_telegram(
-            f"🚨🚨 RED ALERT: POLLUTED / STUFFY AIR! 🚨🚨\n"
-            f"MQ-135 Gas: {gas_now:.1f} ppm (Exceeded {st.session_state.gas_limit} ppm)\n"
-            f"Room Temp: {temp_now}°C | Humidity: {hum_now}%\n"
-            f"Action: Exhaust Fan {fan_text} & Algae LED at {st.session_state.algae_led}%!"
-        )
-
-# 8. STATUS BANNER & LIVE METRIC CARDS
-st.write(f"**Last Updated:** {time_now} | **Control Mode:** {st.session_state.mode}")
-
-if current_level == "GREEN":
-    st.success(f"✅ FRESH AIR ({gas_now:.1f} ppm) — Bedroom air quality is healthy and comfortable.")
-elif current_level == "YELLOW":
-    st.warning(f"⚠️ MODERATE AIR ({gas_now:.1f} ppm) — Algae air purifier is actively absorbing gas.")
-else:
-    st.error(f"🚨 STUFFY / POLLUTED AIR ({gas_now:.1f} ppm) — High gas level! Active ventilation required.")
-
+# Display 3 main KPI cards
 col1, col2, col3 = st.columns(3)
-col1.metric("💨 MQ-135 Gas (CO₂ + VOC)", f"{gas_now:.1f} ppm")
-col2.metric("🌡️ Room Temp (DHT11)", f"{temp_now:.1f} °C")
-col3.metric("💧 Humidity (DHT11)", f"{hum_now:.1f} %")
+col1.metric("CO2 / VOC Gas", f"{gas_now:.1f} ppm", status_label, delta_color=status_color)
+col2.metric("Room Temperature", f"{temp_now:.1f} °C")
+col3.metric("Room Humidity", f"{hum_now:.1f} %")
 
-st.subheader("🔌 Current Device Status")
-dev_col1, dev_col2 = st.columns(2)
-dev_col1.info(f"🌀 **Exhaust Fan:** {'RUNNING (ON)' if st.session_state.exhaust_fan else 'STANDBY (OFF)'}")
-dev_col2.info(f"💡 **Algae Photosynthesis LED:** {st.session_state.algae_led}%")
+st.divider()
 
-st.subheader("📈 Realtime MQ-135 Gas Trend")
-if len(st.session_state.logs) > 1:
-    live_chart_df = pd.DataFrame(st.session_state.logs).set_index("Timestamp")[["MQ-135 Gas (ppm)"]]
-    st.line_chart(live_chart_df)
+# --- ALGAE HEALTH & MAINTENANCE TRACKER ---
+st.subheader("Microalgae Health & Maintenance Tracker")
+
+total_day = (row_index // 24) + 1
+culture_age = total_day - st.session_state.maintenance_start_day + 1
+if culture_age < 1:
+    culture_age = 1
+
+if culture_age <= 7:
+    growth_phase = "Adaptation Phase (Lag)"
+elif culture_age <= 21:
+    growth_phase = "Peak Photosynthesis Phase"
 else:
-    st.info("Change the sensor values above to see the realtime trend chart update automatically.")
+    growth_phase = "Mature / Harvest Ready"
+
+if 20.0 <= temp_now <= 30.0:
+    algae_health = "Healthy (Optimal Temp)"
+else:
+    algae_health = "Stress Warning (Check Temp)"
+
+days_remaining = st.session_state.maint_cycle_days - culture_age
+
+m_col1, m_col2, m_col3 = st.columns(3)
+m_col1.metric("Culture Age & Growth Phase", f"Day {culture_age}", growth_phase)
+m_col2.metric("Algae Environment Health", algae_health, f"Room Temp: {temp_now:.1f} °C")
+
+if days_remaining > 0:
+    m_col3.metric("Next Nutrient / Water Top-Up", f"In {days_remaining} Days", f"Cycle: Every {st.session_state.maint_cycle_days} days")
+else:
+    m_col3.metric("Next Nutrient / Water Top-Up", "DUE NOW", "Replace nutrient / top up water", delta_color="inverse")
+
+if st.button("Record Maintenance Completed (Reset Cycle)"):
+    st.session_state.maintenance_start_day = total_day
+    log_msg = f"[{current_time_str}] MAINTENANCE COMPLETED: Algae water/nutrient cycle reset on Day {total_day}."
+    st.session_state.alert_logs.append(log_msg)
+    st.success("Maintenance recorded! Algae culture cycle has been reset to Day 1.")
+    st.rerun()
+
+# --- TELEGRAM ALERTS ---
+# YELLOW and RED: sent once when status changes. GREEN: never sent.
+# Maintenance: sent once when it becomes due.
+memory = get_alert_memory()
+
+if status_label != memory["status"]:
+    memory["status"] = status_label
+
+    if status_label == "YELLOW - MODERATE":
+        log_msg = f"[{current_time_str}] {status_label}: Gas {gas_now:.1f} ppm | Temp {temp_now:.1f} °C | Humidity {hum_now:.1f}%"
+        text = (
+            f"AIR QUALITY WARNING ({status_label})\n"
+            f"Time: {current_time_str}\n"
+            f"CO2 / VOC Gas: {gas_now:.1f} ppm\n"
+            f"Temperature: {temp_now:.1f} °C\n"
+            f"Humidity: {hum_now:.1f} %\n\n"
+            f"{YELLOW_ACTION}"
+        )
+        st.session_state.alert_logs.append(log_msg)
+        send_telegram(text)
+
+    elif status_label == "RED - DANGER" and st.session_state.enable_red_alert:
+        log_msg = f"[{current_time_str}] {status_label}: Gas {gas_now:.1f} ppm | Temp {temp_now:.1f} °C | Humidity {hum_now:.1f}%"
+        text = (
+            f"AIR QUALITY ALERT ({status_label})\n"
+            f"Time: {current_time_str}\n"
+            f"CO2 / VOC Gas: {gas_now:.1f} ppm\n"
+            f"Temperature: {temp_now:.1f} °C\n"
+            f"Humidity: {hum_now:.1f} %\n\n"
+            f"{RED_ACTION}"
+        )
+        st.session_state.alert_logs.append(log_msg)
+        send_telegram(text)
+
+maint_due = days_remaining <= 0
+if maint_due != memory["maint_due"]:
+    memory["maint_due"] = maint_due
+    if maint_due and st.session_state.enable_maint_alert:
+        maint_msg = f"ALGAE MAINTENANCE DUE! Culture reached Day {culture_age}. Please top up distilled water / nutrients."
+        st.session_state.alert_logs.append(f"[{current_time_str}] {maint_msg}")
+        send_telegram(maint_msg)
+
+st.divider()
+
+# Past 24 hours trend charts
+st.subheader("Past 24 Hours Trend")
+recent_24h = data.iloc[row_index - 23 : row_index + 1].copy()
+recent_24h.loc[recent_24h.index[-1], "mq135_gas_ppm"] = gas_now
+recent_24h.loc[recent_24h.index[-1], "temp_c"] = temp_now
+recent_24h.loc[recent_24h.index[-1], "humidity"] = hum_now
+recent_24h = recent_24h.set_index("timestamp")
+
+chart_col1, chart_col2 = st.columns(2)
+with chart_col1:
+    st.write("**CO2 / VOC Gas Concentration (ppm)**")
+    st.line_chart(recent_24h["mq135_gas_ppm"])
+with chart_col2:
+    st.write("**Temperature (°C) & Humidity (%)**")
+    st.line_chart(recent_24h[["temp_c", "humidity"]])
