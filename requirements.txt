@@ -1,0 +1,8 @@
+streamlit>=1.40,<2
+tensorflow-cpu==2.18.0
+numpy>=1.26,<2.1
+pandas>=2.2,<3
+scikit-learn==1.6.1
+joblib>=1.4,<2
+plotly>=5.24,<7
+requests>=2.32,<3
